@@ -1,0 +1,9 @@
+# Copy this file to .dev.vars for `wrangler dev`, or run:
+# wrangler secret put GEMINI_API_KEY
+GEMINI_API_KEY=
+# GEMINI_MODEL=gemini-3.5-flash
+# GEMINI_TRANSCRIBE_MODEL=gemini-3.5-transcribe
+
+# Optional paid upgrade: Claude from Anthropic. Not free.
+# ANTHROPIC_API_KEY=
+# CLAUDE_MODEL=claude-sonnet-5-5
