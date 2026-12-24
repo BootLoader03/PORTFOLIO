@@ -70,7 +70,7 @@ export function speakText(text: string, handlers: { onEnd?: () => void } = {}): 
     return
   }
   const utterance = new SpeechSynthesisUtterance(clean)
-  // Jarvis-style voice: a calm British male voice, slightly lower and slower.
+  // Jarvis-style voice: a calm British male voice at a brisk, natural pace.
   const voices = synth.getVoices()
   const preferredNames = [
     'google uk english male',
@@ -100,7 +100,7 @@ export function speakText(text: string, handlers: { onEnd?: () => void } = {}): 
   } else {
     utterance.lang = 'en-GB'
   }
-  utterance.rate = 0.96
+  utterance.rate = 1.1
   utterance.pitch = 0.82
 
   let ended = false

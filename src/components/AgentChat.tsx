@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { starterQuestions } from '../lib/agent'
 import { cx } from '../lib/cx'
-import { askKai, getKaiStatus, summarizeSession, type HistoryMessage } from '../lib/kai'
+import { askKai, getKaiStatus, type HistoryMessage } from '../lib/kai'
 import {
   canRecord,
   createRecognition,
@@ -28,7 +28,7 @@ type ChatMessage = {
 const greeting: ChatMessage = {
   id: 0,
   role: 'assistant',
-  text: "Hi, I'm Abhi's AI assistant. Ask me anything in the world, or tap the orb to start listening. Press stop when you are done and I will summarize the session.",
+  text: "Hi, I'm Abhi's AI assistant. Ask me anything in the world, or tap the orb and speak your question. Press stop when you're done, and I'll answer.",
   suggestions: starterQuestions,
 }
 
@@ -36,39 +36,10 @@ const ease = [0.22, 1, 0.36, 1] as const
 // Safety cap for a single continuous listening session (30 minutes).
 const SESSION_LIMIT_MS = 30 * 60_000
 
-function reduceMotion() {
-  return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
-
 function formatTime(seconds: number) {
   const m = Math.floor(seconds / 60)
   const s = seconds % 60
   return `${m}:${s.toString().padStart(2, '0')}`
-}
-
-function TypedAnswer({ text, onDone }: { text: string; onDone: () => void }) {
-  const [count, setCount] = useState(() => (reduceMotion() ? text.length : 0))
-  const doneRef = useRef(onDone)
-  doneRef.current = onDone
-
-  useEffect(() => {
-    if (count >= text.length) return
-    const timer = window.setTimeout(() => {
-      setCount((value) => Math.min(text.length, value + 2))
-    }, 16)
-    return () => window.clearTimeout(timer)
-  }, [count, text.length])
-
-  useEffect(() => {
-    if (count >= text.length) doneRef.current()
-  }, [count, text.length])
-
-  return (
-    <span className="whitespace-pre-line">
-      {text.slice(0, count)}
-      {count < text.length && <span aria-hidden className="ml-0.5 inline-block h-3.5 w-[2px] translate-y-0.5 animate-pulse bg-white/80" />}
-    </span>
-  )
 }
 
 function ThinkingDots() {
@@ -142,8 +113,6 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
   const [input, setInput] = useState('')
   const [thinking, setThinking] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
-  const [summarizing, setSummarizing] = useState(false)
-  const [streamingId, setStreamingId] = useState<number | null>(null)
   const [listening, setListening] = useState(false)
   const [speaking, setSpeaking] = useState(false)
   const [soundOn, setSoundOn] = useState(true)
@@ -167,9 +136,8 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
   const speechSeqRef = useRef(0)
   const soundRef = useRef(true)
   const inputRef = useRef<HTMLInputElement>(null)
-  const answerRef = useRef<HTMLDivElement>(null)
 
-  const busy = thinking || streamingId !== null || transcribing || summarizing || listening
+  const busy = thinking || transcribing || listening
   const voiceReady = serverReady && transcribeReady ? canRecord() : speechInputSupported()
 
   useEffect(() => {
@@ -280,7 +248,7 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
     }
   }
 
-  // Stops mic capture without transcribing or summarizing.
+  // Stops mic capture without submitting the recording.
   function cancelSession() {
     sessionActiveRef.current = false
     clearRecordTimer()
@@ -295,15 +263,15 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
     setListening(false)
   }
 
-  function send(value?: string) {
+  function send(value?: string, fromVoice = false) {
     const text = (value ?? input).trim()
-    if (!text || busy) return
+    if (!text || (busy && !fromVoice)) return
     cancelSpeech()
     setNotice('')
     const userMessage: ChatMessage = { id: idRef.current++, role: 'user', text }
     const history: HistoryMessage[] = messages
       .filter((message) => message.id !== 0)
-      .slice(-12)
+      .slice(-8)
       .map((message) => ({ role: message.role, content: message.text }))
     setMessages((current) => [...current, userMessage])
     setInput('')
@@ -321,7 +289,6 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
       }
       setThinking(false)
       setMessages((current) => [...current, assistantMessage])
-      setStreamingId(assistantMessage.id)
       if (soundRef.current) {
         const seq = (speechSeqRef.current += 1)
         setSpeaking(true)
@@ -463,46 +430,8 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
     }
   }
 
-  async function summarizeAndShow(transcript: string) {
-    const clean = transcript.trim()
-    if (!clean) {
-      setNotice("I didn't hear anything. Tap the orb and try again.")
-      return
-    }
-    setSummarizing(true)
-    const run = (runRef.current += 1)
-    try {
-      const result = await summarizeSession(clean)
-      if (runRef.current !== run) return
-      const text = `Summary: ${result.summary}\n\nKey points to remember:\n${result.points
-        .map((point, index) => `${index + 1}. ${point}`)
-        .join('\n')}`
-      const assistantMessage: ChatMessage = {
-        id: idRef.current++,
-        role: 'assistant',
-        text,
-        suggestions: starterQuestions,
-      }
-      setMessages((current) => [...current, assistantMessage])
-      setStreamingId(assistantMessage.id)
-      if (soundRef.current) {
-        const seq = (speechSeqRef.current += 1)
-        setSpeaking(true)
-        speakText(text, {
-          onEnd: () => {
-            if (speechSeqRef.current === seq) setSpeaking(false)
-          },
-        })
-      }
-    } catch {
-      setNotice('I could not summarize the session. Please try again.')
-    } finally {
-      if (runRef.current === run) setSummarizing(false)
-    }
-  }
-
-  // Browser speech fallback: stop the loop and summarize what was heard.
-  function finishBrowserSession(summarize = true) {
+  // Browser speech fallback: submit recognized speech as a question.
+  function finishBrowserSession(submitTranscript = true) {
     sessionActiveRef.current = false
     clearTicker()
     abortRecognition()
@@ -511,7 +440,7 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
     sessionTextRef.current = ''
     setInterim('')
     setListening(false)
-    if (summarize) void summarizeAndShow(text)
+    if (submitTranscript && text) send(text, true)
     else if (!text) setNotice("I didn't hear anything. Tap the orb and try again.")
   }
 
@@ -537,7 +466,7 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
         return
       }
       setTranscribing(false)
-      await summarizeAndShow(text)
+      send(text, true)
     } catch {
       setNotice('Voice input could not be understood. Please type below.')
     } finally {
@@ -545,7 +474,7 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
     }
   }
 
-  // The stop icon: stop listening and summarize the full session.
+  // The stop icon: stop listening and submit the spoken question.
   function stopSession() {
     if (!sessionActiveRef.current) return
     if (recorderRef.current) {
@@ -556,12 +485,11 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
   }
 
   function handleOrb() {
-    if (thinking || transcribing || summarizing) return
+    if (thinking || transcribing) return
     if (listening) {
       stopSession()
       return
     }
-    if (streamingId !== null) setStreamingId(null)
     if (speaking) cancelSpeech()
     void startSession()
   }
@@ -572,13 +500,11 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
     runRef.current += 1
     setNotice('')
     setTranscribing(false)
-    setSummarizing(false)
     lastTopicRef.current = null
     idRef.current = 1
     setMessages([greeting])
     setInput('')
     setThinking(false)
-    setStreamingId(null)
   }
 
   function close() {
@@ -597,26 +523,18 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
     : transcribing
       ? 'Transcribing…'
       : lastUser?.text
-  const statusLabel = summarizing
-    ? 'Summarizing session…'
-    : thinking
+  const statusLabel = thinking
       ? 'Thinking…'
       : transcribing
         ? 'Transcribing…'
         : listening
           ? `Listening ${formatTime(elapsed)} · press stop when done`
-          : streamingId !== null
-            ? 'Answering…'
-            : speaking
-              ? 'Speaking · tap the orb to interrupt'
-              : voiceReady
-                ? 'Tap the orb to talk · ask me anything'
-                : 'Voice input not supported · type below'
-  const orbActive = listening || thinking || transcribing || summarizing
-
-  useEffect(() => {
-    if (answerRef.current) answerRef.current.scrollTop = 0
-  }, [lastAssistant?.id])
+          : speaking
+            ? 'Speaking · tap the orb to interrupt'
+            : voiceReady
+              ? 'Tap the orb to talk · ask me anything'
+              : 'Voice input not supported · type below'
+  const orbActive = listening || thinking || transcribing
 
   return (
     <AnimatePresence>
@@ -720,7 +638,7 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
             <button
               type="button"
               onClick={handleOrb}
-              aria-label={listening ? 'Stop listening and summarize' : speaking ? 'Interrupt the assistant and talk' : 'Tap to talk to the assistant'}
+              aria-label={listening ? 'Stop listening and ask' : speaking ? 'Interrupt the assistant and talk' : 'Tap to talk to the assistant'}
               className="group relative mt-5 grid size-[168px] shrink-0 place-items-center rounded-full sm:size-[204px]"
             >
               {(listening || speaking) &&
@@ -744,7 +662,7 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
               <InfinityOrb active={orbActive} calm={!speaking} />
             </button>
 
-            {/* Transparent stop icon: ends the listening session and summarizes it. */}
+            {/* Stop capture and submit the spoken question. */}
             <div className="mt-4 flex h-11 items-center justify-center">
               <AnimatePresence>
                 {listening && (
@@ -752,8 +670,8 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
                     key="stop"
                     type="button"
                     onClick={stopSession}
-                    aria-label="Stop listening and summarize session"
-                    title="Stop listening and summarize"
+                    aria-label="Stop listening and ask"
+                    title="Stop listening and ask"
                     initial={{ opacity: 0, scale: 0.85 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.85 }}
@@ -776,21 +694,14 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
               {statusLabel}
             </p>
 
-            <div ref={answerRef} className="no-scrollbar mt-4 w-full max-w-xl overflow-y-auto px-1 sm:max-h-[26vh]">
-              {thinking || summarizing ? (
+            <div className="no-scrollbar mt-4 w-full max-w-xl overflow-y-auto px-1 sm:max-h-[26vh]">
+              {thinking ? (
                 <div className="flex justify-center">
                   <ThinkingDots />
                 </div>
               ) : lastAssistant ? (
                 <p className="text-center text-[14px] leading-relaxed text-fg/90 sm:text-[15.5px]">
-                  {streamingId === lastAssistant.id ? (
-                    <TypedAnswer
-                      text={lastAssistant.text}
-                      onDone={() => setStreamingId((current) => (current === lastAssistant.id ? null : current))}
-                    />
-                  ) : (
-                    lastAssistant.text
-                  )}
+                  {lastAssistant.text}
                 </p>
               ) : null}
             </div>
@@ -826,7 +737,7 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
                 maxLength={280}
-                disabled={thinking || listening || transcribing || summarizing}
+                disabled={thinking || listening || transcribing}
                 autoComplete="off"
                 placeholder="Or type your question…"
                 aria-label="Type a question for the assistant"
@@ -842,7 +753,7 @@ export function AgentChat({ open, autoListen = false, onClose }: { open: boolean
               </button>
             </form>
             <p className="mt-2.5 text-center font-mono text-[9px] uppercase tracking-[0.16em] text-faint">
-              Tap the orb to talk · Type below · Stop to get a summary
+              Tap the orb to talk · Type below · Stop to send your question
             </p>
           </footer>
         </motion.div>
